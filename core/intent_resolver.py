@@ -1,56 +1,89 @@
-
 import asyncio
 import time
+from typing import Dict, Any
 from loguru import logger
 
+from core.event_bus import EventBus, Event
 from core.interfaces import IntentResolver
-from core.event_bus import EventBus
+from core.constants import TOPIC_HOTKEY_TRIGGERED, TOPIC_TRANSCRIPTION_RECEIVED
 
 class KeywordIntentResolver(IntentResolver):
-    def __init__(self, event_bus: EventBus, expression_map: dict):
-        self.event_bus = event_bus
-        self.expression_map = expression_map
-        self.last_triggered_expression = None
-        self.consecutive_trigger_count = 0
-        self.expression_cooldowns = {}
+    """
+    Resolves intents by matching keywords in transcribed text.
 
-    async def _process_one_event(self, transcribed_text: str):
-        logger.debug(f"Intent resolver received: {transcribed_text}")
+    This class listens for transcription events, checks the text for keywords
+    defined in the expression map, and triggers the corresponding VTS hotkey
+    if a keyword is found and not on cooldown.
+    """
+    def __init__(self, event_bus: EventBus, expression_map: Dict[str, Any]) -> None:
+        """
+        Initializes the KeywordIntentResolver.
 
-        if not isinstance(transcribed_text, str) or not transcribed_text:
-            if transcribed_text:
-                logger.warning(f"KeywordIntentResolver received non-string payload: {type(transcribed_text)} - {transcribed_text}")
-            return
+        Args:
+            event_bus: The application's event bus.
+            expression_map: A dictionary mapping keywords to VTS hotkey data.
+        """
+        self.event_bus: EventBus = event_bus
+        self.expression_map: Dict[str, Any] = expression_map
+        self.cooldowns: Dict[str, float] = {}  # Tracks cooldowns for hotkeys
 
-        logger.info(f"Transcribed: {transcribed_text}")
-        lower_transcribed_text = transcribed_text.lower()
+    async def run(self) -> None:
+        """
+        Starts the intent resolver, listening for transcription events.
+        """
+        transcription_queue = await self.event_bus.subscribe(TOPIC_TRANSCRIPTION_RECEIVED)
+        while True:
+            try:
+                event = await transcription_queue.get()
+                await self.resolve_intent(event)
+                transcription_queue.task_done()
+            except asyncio.CancelledError:
+                logger.info("Intent resolver run task cancelled.")
+                break
+
+    async def resolve_intent(self, event: Event) -> None:
+        """
+        Resolves the intent of a transcribed text.
+
+        Args:
+            event: The event containing the transcribed text.
+        """
+        transcribed_text = event.payload.lower()
+        logger.debug(f"Resolving intent for: '{transcribed_text}'")
 
         for keyword, trigger_data in self.expression_map.items():
-            if keyword.lower() in lower_transcribed_text:
+            if keyword.lower() in transcribed_text:
                 hotkey_id = trigger_data["hotkeyID"]
-                cooldown_duration = trigger_data["cooldown_s"]
+                cooldown_s = trigger_data.get("cooldown_s", 60)
 
-                if hotkey_id in self.expression_cooldowns and time.time() < self.expression_cooldowns[hotkey_id]:
-                    remaining = self.expression_cooldowns[hotkey_id] - time.time()
-                    logger.info(f"Keyword '{keyword}' detected, but expression {hotkey_id} is on cooldown for {remaining:.1f} more seconds.")
+                if self._is_on_cooldown(hotkey_id):
+                    logger.info(f"Hotkey '{hotkey_id}' for keyword '{keyword}' is on cooldown. Skipping.")
                     continue
 
-                if hotkey_id == self.last_triggered_expression:
-                    self.consecutive_trigger_count += 1
-                else:
-                    self.last_triggered_expression = hotkey_id
-                    self.consecutive_trigger_count = 1
+                logger.info(f"Keyword '{keyword}' detected. Triggering hotkey: {hotkey_id}")
+                await self.event_bus.publish(TOPIC_HOTKEY_TRIGGERED, hotkey_id)
+                self._start_cooldown(hotkey_id, cooldown_s)
+                return  # Resolve only the first keyword found
 
-                if self.consecutive_trigger_count == 2:
-                    self.expression_cooldowns[hotkey_id] = time.time() + cooldown_duration
-                    logger.warning(f"Expression {hotkey_id} triggered twice consecutively. Placing on cooldown for {cooldown_duration} seconds.")
+    def _is_on_cooldown(self, hotkey_id: str) -> bool:
+        """
+        Checks if a hotkey is currently on cooldown.
 
-                logger.info(f"Keyword '{keyword}' detected. Triggering expression: {hotkey_id}")
-                await self.event_bus.publish("hotkey_triggered", hotkey_id)
+        Args:
+            hotkey_id: The ID of the hotkey to check.
 
-    async def resolve_intent(self):
-        transcription_queue = await self.event_bus.subscribe("transcription_received")
-        while True:
-            event = await transcription_queue.get()
-            await self._process_one_event(event.payload)
-            transcription_queue.task_done()
+        Returns:
+            True if the hotkey is on cooldown, False otherwise.
+        """
+        return hotkey_id in self.cooldowns and time.time() < self.cooldowns[hotkey_id]
+
+    def _start_cooldown(self, hotkey_id: str, cooldown_s: int) -> None:
+        """
+        Starts a cooldown timer for a given hotkey.
+
+        Args:
+            hotkey_id: The ID of the hotkey to start the cooldown for.
+            cooldown_s: The duration of the cooldown in seconds.
+        """
+        self.cooldowns[hotkey_id] = time.time() + cooldown_s
+        logger.debug(f"Started {cooldown_s}s cooldown for hotkey '{hotkey_id}'.")

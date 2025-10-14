@@ -1,61 +1,55 @@
-
 import asyncio
 import unittest
-from unittest.mock import AsyncMock, MagicMock, patch
-import sys
+from unittest.mock import MagicMock, AsyncMock, patch
 
-# Mock the sounddevice module to prevent PortAudio error on import
-sys.modules['sounddevice'] = MagicMock()
-
+from core.event_bus import EventBus
+from core.config_loader import ConfigManager
 from core.application_core import ApplicationCore
+from core.constants import TOPIC_HOTKEY_TRIGGERED, TOPIC_TRANSCRIPTION_RECEIVED
 
 class TestApplicationCore(unittest.TestCase):
 
-    @patch('core.application_core.ASRProcessor', MagicMock())
+    @patch('core.application_core.InputProcessorFactory.create')
     @patch('core.application_core.VTSWebSocketAgent')
-    def test_application_run(self, mock_vts_agent):
+    def test_application_run(self, mock_vts_agent, mock_input_processor_factory):
         async def run_test():
-            # Setup application
-            app = ApplicationCore("vts_config.yaml", test_mode=True)
+            # Setup components
+            event_bus = EventBus()
+            config_manager = ConfigManager()
 
-            # Mock the VTS agent methods
+            # Mock VTS Agent
             mock_vts_agent_instance = AsyncMock()
             mock_vts_agent.return_value = mock_vts_agent_instance
-            mock_vts_agent_instance.get_hotkey_list.return_value = {
-                'data': {
-                    'availableHotkeys': [
-                        {
-                            'name': 'test_expression',
-                            'type': 'ToggleExpression',
-                            'file': 'test.exp3.json',
-                            'hotkeyID': 'hotkey_1'
-                        }
-                    ]
-                }
+            mock_vts_agent_instance.synchronize_expressions.return_value = {
+                'test_expression': {'hotkeyID': 'hotkey_1'}
             }
 
-            # Run the app in a background task
-            app_task = asyncio.create_task(app.run())
+            # Mock Input Processor
+            mock_input_processor_instance = AsyncMock()
+            mock_input_processor_factory.return_value = mock_input_processor_instance
 
-            # Get the queue for the hotkey_triggered event
-            hotkey_queue = await app.event_bus.subscribe("hotkey_triggered")
+            # Initialize ApplicationCore
+            app_core = ApplicationCore(config_manager, event_bus)
 
-            # Wait for the app to be ready
-            await asyncio.sleep(1)
+            # Subscribe to hotkey events to verify output
+            hotkey_queue = await event_bus.subscribe(TOPIC_HOTKEY_TRIGGERED)
 
-            # Publish a transcription event
-            await app.event_bus.publish("transcription_received", "test_expression")
+            # --- Start the application ---
+            await app_core.start()
+            await asyncio.sleep(0.1) # allow time for services to start
 
-            # Wait for the event to be processed
-            event = await hotkey_queue.get()
+            # --- Send a transcription ---
+            await event_bus.publish(TOPIC_TRANSCRIPTION_RECEIVED, "test_expression")
 
-            # Check if hotkey is triggered
-            self.assertEqual(event.payload, 'hotkey_1')
+            # --- Wait for the hotkey event ---
+            try:
+                event = await asyncio.wait_for(hotkey_queue.get(), timeout=1.0)
+                self.assertEqual(event.payload, 'hotkey_1')
+            except asyncio.TimeoutError:
+                self.fail("Hotkey trigger event was not received in time.")
 
-            # Clean up
-            app_task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await app_task
+            # --- Stop the application ---
+            await app_core.stop()
 
         asyncio.run(run_test())
 

@@ -1,139 +1,96 @@
 import asyncio
-import sys
-import yaml
+from typing import Any, Dict
 from loguru import logger
-
-from PyQt6.QtWidgets import QApplication
-
+from core.event_bus import Event, EventBus
 from ui.main_window import MainWindow
-from core.application_core import ApplicationCore
-
-def load_initial_config():
-    try:
-        with open("vts_config.yaml", 'r') as f:
-            return yaml.safe_load(f)
-    except Exception as e:
-        logger.error(f"Failed to load initial config: {e}")
-        return None
+from core.constants import (
+    TOPIC_TRANSCRIPTION_RECEIVED,
+    TOPIC_HOTKEY_TRIGGERED,
+    TOPIC_VTS_STATUS_UPDATE,
+    TOPIC_ASR_STATUS_UPDATE,
+    TOPIC_ASR_READY,
+    UI_START_CLICKED,
+    UI_STOP_CLICKED,
+    UI_LANGUAGE_CHANGED,
+    UI_RECOGNITION_MODE_CHANGED,
+    DEFAULT_LANGUAGE,
+)
 
 class AppUI:
-    def __init__(self):
-        self.main_window = MainWindow()
-        self.app_core_task = None
-        self.current_language = "en"
+    def __init__(self, event_bus: EventBus, translations: Dict[str, Any]):
+        self.event_bus = event_bus
+        self.translations = translations
+        self.main_window = MainWindow(translations)
+        self.current_language = DEFAULT_LANGUAGE
 
-        # Connect signals
-        self.main_window.start_button.clicked.connect(self._start_button_clicked)
-        self.main_window.stop_button.clicked.connect(self._stop_button_clicked)
-        self.main_window.language_selector.currentTextChanged.connect(self._language_changed)
+        self._connect_signals()
+        self._subscribe_to_events()
 
-        # Initial UI setup
-        initial_config = load_initial_config()
-        if initial_config:
-            self.main_window.populate_keyword_editor(initial_config.get('expressions', {}))
-        
         self.main_window.show()
 
-    def _language_changed(self, language: str):
-        logger.info(f"--- UI: Language set to {language} for next run ---")
-        self.current_language = language
-        self.main_window.retranslate_ui(language)
+    def _connect_signals(self):
+        """Connects UI element signals to their corresponding handlers."""
+        self.main_window.start_button.clicked.connect(self._on_start_clicked)
+        self.main_window.stop_button.clicked.connect(self._on_stop_clicked)
+        self.main_window.language_selector.currentTextChanged.connect(self._on_language_changed)
+        self.main_window.mode_selector.currentTextChanged.connect(self._on_mode_changed)
 
-    def _start_button_clicked(self):
+    def _subscribe_to_events(self):
+        """Subscribes to events from the application core."""
+        asyncio.create_task(self._listen_for_events(TOPIC_TRANSCRIPTION_RECEIVED, self._handle_transcription_event))
+        asyncio.create_task(self._listen_for_events(TOPIC_HOTKEY_TRIGGERED, self._handle_hotkey_event))
+        asyncio.create_task(self._listen_for_events(TOPIC_VTS_STATUS_UPDATE, self._handle_vts_status_event))
+        asyncio.create_task(self._listen_for_events(TOPIC_ASR_STATUS_UPDATE, self._handle_asr_status_event))
+        asyncio.create_task(self._listen_for_events(TOPIC_ASR_READY, self._handle_asr_ready_event))
+
+    async def _listen_for_events(self, event_type: str, handler):
+        queue = await self.event_bus.subscribe(event_type)
+        while True:
+            event = await queue.get()
+            await handler(event)
+
+    def _on_start_clicked(self):
         logger.info("--- UI: Start button clicked ---")
-        self.app_core_task = asyncio.create_task(self.start_application())
-
-    def _stop_button_clicked(self):
-        logger.info("--- UI: Stop button clicked ---")
-        if self.app_core_task:
-            self.app_core_task.cancel()
-
-    async def start_application(self):
         self.main_window.set_status(app="Starting...")
-        self.main_window.start_button.setEnabled(False)
-        self.main_window.mode_selector.setEnabled(False)
-        self.main_window.language_selector.setEnabled(False)
-        self.main_window.stop_button.setEnabled(True)
+        self.main_window.set_controls_enabled(False)
+        asyncio.create_task(self.event_bus.publish(UI_START_CLICKED, None))
 
-        recognition_mode = self.main_window.mode_selector.currentText()
-        app_core = ApplicationCore(
-            config_path="vts_config.yaml",
-            recognition_mode=recognition_mode,
-            language=self.current_language
-        )
+    def _on_stop_clicked(self):
+        logger.info("--- UI: Stop button clicked ---")
+        self.main_window.set_status(app="Stopping...")
+        asyncio.create_task(self.event_bus.publish(UI_STOP_CLICKED, None))
 
-        # Setup listeners on the running instance
-        transcription_queue = await app_core.event_bus.subscribe("transcription_received")
-        hotkey_queue = await app_core.event_bus.subscribe("hotkey_triggered")
-        vts_status_queue = await app_core.event_bus.subscribe("vts_status_update")
-        asr_status_queue = await app_core.event_bus.subscribe("asr_status_update")
-        asr_ready_queue = await app_core.event_bus.subscribe("asr_ready")
+    def _on_language_changed(self, language_code: str):
+        logger.info(f"--- UI: Language set to {language_code} for next run ---")
+        self.current_language = language_code
+        self.main_window.retranslate_ui(language_code)
+        event_payload = {"language": language_code}
+        asyncio.create_task(self.event_bus.publish(UI_LANGUAGE_CHANGED, event_payload))
 
-        listener_tasks = [
-            asyncio.create_task(self._handle_transcription_events(transcription_queue)),
-            asyncio.create_task(self._handle_hotkey_events(hotkey_queue)),
-            asyncio.create_task(self._handle_vts_status_events(vts_status_queue)),
-            asyncio.create_task(self._handle_asr_status_events(asr_status_queue)),
-            asyncio.create_task(self._handle_asr_ready_events(asr_ready_queue)),
-        ]
+    def _on_mode_changed(self, mode: str):
+        logger.info(f"--- UI: Recognition mode set to {mode} ---")
+        event_payload = {"mode": mode}
+        asyncio.create_task(self.event_bus.publish(UI_RECOGNITION_MODE_CHANGED, event_payload))
 
-        try:
-            await app_core.run()
-        except asyncio.CancelledError:
-            logger.info("Application core task was cancelled by UI.")
-        except Exception as e:
-            logger.error(f"An error occurred in the application core: {e}")
-            self.main_window.append_log(f"[ERROR] {e}")
-        finally:
-            for task in listener_tasks:
-                task.cancel()
+    async def _handle_transcription_event(self, event: Event):
+        self.main_window.append_log(f"Heard: {event.payload}")
+
+    async def _handle_hotkey_event(self, event: Event):
+        self.main_window.append_log(f">>> Triggered: {event.payload}")
+
+    async def _handle_vts_status_event(self, event: Event):
+        self.main_window.set_status(vts=event.payload)
+
+    async def _handle_asr_status_event(self, event: Event):
+        self.main_window.set_status(asr=event.payload)
+
+    async def _handle_asr_ready_event(self, event: Event):
+        if event.payload.get("status") == "ready":
+            self.main_window.set_status(app="Running")
+        elif event.payload.get("status") == "stopped":
             self.main_window.set_status(app="Stopped", vts="Disconnected", asr="Idle")
-            self.main_window.start_button.setEnabled(True)
-            self.main_window.mode_selector.setEnabled(True)
-            self.main_window.language_selector.setEnabled(True)
-            self.main_window.stop_button.setEnabled(False)
-
-    async def _handle_transcription_events(self, queue: asyncio.Queue):
-        while True:
-            try:
-                event = await queue.get()
-                self.main_window.append_log(f"Heard: {event.payload}")
-                queue.task_done()
-            except asyncio.CancelledError:
-                break
-
-    async def _handle_hotkey_events(self, queue: asyncio.Queue):
-        while True:
-            try:
-                event = await queue.get()
-                self.main_window.append_log(f">>> Triggered: {event.payload}")
-                queue.task_done()
-            except asyncio.CancelledError:
-                break
-
-    async def _handle_vts_status_events(self, queue: asyncio.Queue):
-        while True:
-            try:
-                event = await queue.get()
-                self.main_window.set_status(vts=event.payload)
-                queue.task_done()
-            except asyncio.CancelledError:
-                break
-
-    async def _handle_asr_status_events(self, queue: asyncio.Queue):
-        while True:
-            try:
-                event = await queue.get()
-                self.main_window.set_status(asr=event.payload)
-                queue.task_done()
-            except asyncio.CancelledError:
-                break
-
-    async def _handle_asr_ready_events(self, queue: asyncio.Queue):
-        while True:
-            try:
-                await queue.get()
-                self.main_window.set_status(app="Running")
-                queue.task_done()
-            except asyncio.CancelledError:
-                break
+            self.main_window.set_controls_enabled(True)
+        elif "error" in event.payload:
+            self.main_window.append_log(f"[ERROR] {event.payload['error']}")
+            self.main_window.set_status(app="Error", asr="Error")
+            self.main_window.set_controls_enabled(True)
