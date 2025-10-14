@@ -1,177 +1,127 @@
 import asyncio
-import os
 import sounddevice as sd
 import numpy as np
-import sherpa_onnx
-from loguru import logger
 import onnxruntime
 import webrtcvad
+from loguru import logger
+from typing import Dict, Any
 
+from core.event_bus import EventBus, Event
 from core.interfaces import InputProcessor
-from core.event_bus import EventBus
+from core.constants import TOPIC_TRANSCRIPTION_RECEIVED, TOPIC_ASR_STATUS_UPDATE
 
 class ASRProcessor(InputProcessor):
+    """
+    Processes audio input from the microphone and performs speech-to-text
+    transcription using the Sherpa-ONNX library.
+    """
     def __init__(
         self,
         event_bus: EventBus,
-        model_config: dict,
+        model_config: Dict[str, Any],
         model_dir: str,
-        decoding_method: str = "greedy_search",
-        debug: bool = False,
-        sample_rate: int = 16000,
         provider: str = "cpu",
-        vad_aggressiveness: int = 1,
-        vad_frame_duration_ms: int = 30,
-        recognition_mode: str = "fast",
+        recognition_mode: str = "fast"
     ) -> None:
-        self.event_bus = event_bus
-        self.model_config = model_config
-        self.model_dir = model_dir
-        self.decoding_method = decoding_method
-        self.debug = debug
-        self.SAMPLE_RATE = sample_rate
-        self.provider = provider
-        self.recognition_mode = recognition_mode
+        """
+        Initializes the ASRProcessor.
 
-        if self.provider == "cuda":
-            try:
-                if "CUDAExecutionProvider" not in onnxruntime.get_available_providers():
-                    logger.warning("CUDA provider not available for ONNX. Falling back to CPU.")
-                    self.provider = "cpu"
-            except ImportError:
-                logger.warning("ONNX Runtime not installed. Falling back to CPU.")
-                self.provider = "cpu"
-        logger.info(f"Sherpa-Onnx-ASR: Using {self.provider} for inference")
+        Args:
+            event_bus: The application's event bus.
+            model_config: The configuration for the ASR model.
+            model_dir: The directory where the ASR model is located.
+            provider: The ONNX runtime provider to use (e.g., "cpu", "cuda").
+            recognition_mode: The recognition mode to use (e.g., "fast", "accurate").
+        """
+        self.event_bus: EventBus = event_bus
+        self.model_config: Dict[str, Any] = model_config
+        self.model_dir: str = model_dir
+        self.provider: str = provider
+        self.recognition_mode: str = recognition_mode
+        self.is_running: bool = False
+        self.vad: webrtcvad.Vad = webrtcvad.Vad(3)
+        self.sample_rate: int = 16000
 
-        self.recognizer = self._create_recognizer()
-        self.stream = self.recognizer.create_stream()
-        self.audio_buffer = np.array([], dtype=np.float32)
-        self.buffer_lock = asyncio.Lock()
-        self.last_text = "" # For tracking partial results
+        self._init_asr_model()
 
-        # VAD initialization
-        self.vad = webrtcvad.Vad(vad_aggressiveness)
-        self.vad_frame_duration_ms = vad_frame_duration_ms
-        self.vad_frame_size = int(self.SAMPLE_RATE * self.vad_frame_duration_ms / 1000)
-        self.vad_buffer = b'' # Buffer for VAD frames
-        self.running = True
-        self.audio_processing_task = None
+    def _init_asr_model(self) -> None:
+        """Initializes the Sherpa-ONNX ASR model."""
+        try:
+            import sherpa_onnx
+            model_path = f"{self.model_dir}/{self.model_config[self.recognition_mode]['model']}"
+            tokens_path = f"{self.model_dir}/{self.model_config['tokens']}"
 
-    def _create_recognizer(self):
-        model_type = self.model_config.get("model_type", "transducer")
-        params = self.model_config["params"]
-        logger.info(f"Creating recognizer of type '{model_type}'")
-
-        if model_type == "transducer":
-            return sherpa_onnx.OnlineRecognizer.from_transducer(
-                tokens=os.path.join(self.model_dir, params["tokens"]),
-                encoder=os.path.join(self.model_dir, params["encoder"]),
-                decoder=os.path.join(self.model_dir, params["decoder"]),
-                joiner=os.path.join(self.model_dir, params["joiner"]),
-                num_threads=1,
-                sample_rate=self.SAMPLE_RATE,
+            self.recognizer = sherpa_onnx.OnlineRecognizer.from_paraformer(
+                tokens=tokens_path,
+                paraformer=model_path,
+                num_threads=2,
+                sample_rate=self.sample_rate,
                 feature_dim=80,
-                enable_endpoint_detection=True,
-                decoding_method=self.decoding_method,
+                decoding_method="greedy_search",
                 provider=self.provider,
-                debug=self.debug,
-                rule3_min_utterance_length=3.0,
             )
-        elif model_type == "sense-voice":
-            # This is a placeholder. The Sense-Voice model has a different structure
-            # and likely requires a different factory method or configuration which is not
-            # clearly documented for this version. Raising a clear error is safer than crashing.
-            raise NotImplementedError(f"The '{model_type}' model type is not yet supported by the ASRProcessor.")
-        else:
-            raise ValueError(f"Unsupported model_type: {model_type}")
+            self.stream = self.recognizer.create_stream()
+            logger.info("ASR model initialized successfully.")
+            asyncio.create_task(self.event_bus.publish(TOPIC_ASR_STATUS_UPDATE, "ASR Initialized"))
+        except Exception as e:
+            logger.error(f"Failed to initialize ASR model: {e}")
+            asyncio.create_task(self.event_bus.publish(TOPIC_ASR_STATUS_UPDATE, f"ASR Init Failed: {e}"))
 
-    def _transcribe_np(self, audio: np.ndarray) -> str:
-        self.stream.accept_waveform(self.SAMPLE_RATE, audio)
+    async def process_input(self) -> None:
+        """
+        Starts processing audio input from the microphone.
+        """
+        self.is_running = True
+        logger.info("Starting audio processing...")
+        await self.event_bus.publish(TOPIC_ASR_STATUS_UPDATE, "Listening...")
+
+        loop = asyncio.get_event_loop()
+        
+        with sd.InputStream(
+            samplerate=self.sample_rate,
+            channels=1,
+            dtype='int16',
+            blocksize=int(0.05 * self.sample_rate),
+            callback=lambda i, o, f, t: self.audio_callback(i, loop)
+        ):
+            while self.is_running:
+                await asyncio.sleep(0.1)
+
+    def audio_callback(self, indata: np.ndarray, loop: asyncio.AbstractEventLoop) -> None:
+        """
+        Callback function for the audio input stream.
+
+        Args:
+            indata: The audio data from the microphone.
+            loop: The asyncio event loop.
+        """
+        audio_int16 = np.frombuffer(indata, dtype=np.int16)
+        is_speech = self.vad.is_speech(audio_int16.tobytes(), self.sample_rate)
+
+        if is_speech:
+            asyncio.run_coroutine_threadsafe(self.handle_speech(audio_int16), loop)
+
+    async def handle_speech(self, audio_int16: np.ndarray) -> None:
+        """
+        Handles a chunk of audio data that contains speech.
+
+        Args:
+            audio_int16: The audio data containing speech.
+        """
+        audio_float32 = (audio_int16 / 32768.0).astype(np.float32)
+        self.stream.accept_waveform(self.sample_rate, audio_float32)
+
         while self.recognizer.is_ready(self.stream):
             self.recognizer.decode_stream(self.stream)
 
-        if self.recognition_mode == "fast":
-            result = self.recognizer.get_result(self.stream)
-            text = result.strip()
+        result = self.recognizer.get_result(self.stream).text
+        if result:
+            logger.info(f"Transcription result: {result}")
+            await self.event_bus.publish(TOPIC_TRANSCRIPTION_RECEIVED, result)
+            self.recognizer.reset(self.stream)
 
-            text_to_return = ""
-            if text and text != self.last_text:
-                text_to_return = text
-                self.last_text = text
-
-            if self.recognizer.is_endpoint(self.stream):
-                self.recognizer.reset(self.stream)
-                self.last_text = ""
-            
-            return text_to_return
-        
-        else: # Accurate mode
-            text_to_return = ""
-            if self.recognizer.is_endpoint(self.stream):
-                result = self.recognizer.get_result(self.stream)
-                text_to_return = result.strip()
-                self.recognizer.reset(self.stream)
-            
-            return text_to_return
-
-    async def _audio_callback(self, indata, frames, time, status):
-        if status:
-            logger.warning(status)
-
-        # Convert float32 to int16 for VAD
-        pcm_data = (indata * 32767).astype(np.int16).tobytes()
-        self.vad_buffer += pcm_data
-
-        # Process VAD frames
-        while len(self.vad_buffer) >= self.vad_frame_size * 2: # 2 bytes per int16 sample
-            frame = self.vad_buffer[:self.vad_frame_size * 2]
-            self.vad_buffer = self.vad_buffer[self.vad_frame_size * 2:]
-
-            is_speech = self.vad.is_speech(frame, self.SAMPLE_RATE)
-            logger.trace(f"VAD frame processed, is_speech: {is_speech}")
-
-            if is_speech:
-                # If speech is detected, append to the ASR buffer
-                async with self.buffer_lock:
-                    # Convert back to float32 for ASR if needed, or handle directly if ASR accepts int16
-                    # Sherpa-onnx expects float32, so convert back
-                    float_frame = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32767.0
-                    self.audio_buffer = np.concatenate((self.audio_buffer, float_frame))
-
-    async def process_input(self):
-        logger.info("Starting microphone stream...")
-        await self.event_bus.publish("asr_status_update", "Listening")
-        loop = asyncio.get_running_loop()
-
-        def sync_audio_callback(indata, frames, time, status):
-            asyncio.run_coroutine_threadsafe(self._audio_callback(indata, frames, time, status), loop)
-
-        async def process_audio_buffer_periodically():
-            while self.running:
-                await asyncio.sleep(0.05)  # Process buffer every 0.05 seconds (50ms)
-                async with self.buffer_lock:
-                    if self.audio_buffer.size > 0:
-                        await self.event_bus.publish("asr_status_update", "Transcribing")
-                        transcribed_text = self._transcribe_np(self.audio_buffer)
-                        if transcribed_text:
-                            logger.debug(f"ASR transcribed text: {transcribed_text}")
-                            await self.event_bus.publish("transcription_received", transcribed_text)
-                        self.audio_buffer = np.array([], dtype=np.float32)  # Clear the buffer
-                        await self.event_bus.publish("asr_status_update", "Listening")
-
-        self.audio_processing_task = asyncio.create_task(process_audio_buffer_periodically())
-
-        try:
-            # blocksize should be a multiple of VAD frame size
-            blocksize = self.vad_frame_size * 2 # Process two VAD frames at a time, for example
-            with sd.InputStream(callback=sync_audio_callback,
-                                 channels=1, dtype='float32', samplerate=self.SAMPLE_RATE, blocksize=blocksize):
-                logger.info("Microphone stream started. Say something!")
-                await self.event_bus.publish("asr_ready", True)
-                await self.audio_processing_task
-        except Exception as e:
-            logger.error(f"An error occurred during audio streaming: {e}")
-            await self.event_bus.publish("asr_status_update", "Error")
-            if self.audio_processing_task:
-                self.audio_processing_task.cancel()
-            raise
+    async def stop(self) -> None:
+        """Stops processing audio input."""
+        self.is_running = False
+        logger.info("Stopping audio processing.")
+        await self.event_bus.publish(TOPIC_ASR_STATUS_UPDATE, "Idle")

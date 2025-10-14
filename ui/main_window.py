@@ -1,115 +1,97 @@
 from PyQt6.QtWidgets import (
-    QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QTextEdit, QTableWidget, 
-    QTableWidgetItem, QLabel, QPushButton, QHeaderView, QComboBox
+    QMainWindow, QWidget, QVBoxLayout, QPushButton, QLabel,
+    QTextEdit, QComboBox, QGroupBox, QFormLayout
 )
-from PyQt6.QtCore import Qt
-import os
-from core.config_loader import ConfigLoader
+from PyQt6.QtGui import QIcon
+from typing import Dict, Any
 
 class MainWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, translations: Dict[str, Any], parent: QWidget = None):
+        super().__init__(parent)
+        self.translations = translations
+        self.current_lang_code = "en"  # Default language
+        self._init_ui()
 
-        self.translations = self._load_translations()
+    def _init_ui(self):
+        # Main window setup
+        self.setWindowTitle("VTS Voice Controller")
+        self.setGeometry(100, 100, 600, 500)
+        self.setWindowIcon(QIcon("icon.png"))  # Optional: Add an icon
 
-        self.central_widget = QWidget()
-        self.setCentralWidget(self.central_widget)
-        self.main_layout = QVBoxLayout(self.central_widget)
+        # Central widget and layout
+        central_widget = QWidget(self)
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
 
-        self._init_ui_elements()
-        self.retranslate_ui("en") # Set initial language to English
+        # --- Status Display ---
+        status_group = QGroupBox()
+        status_layout = QFormLayout(status_group)
+        self.status_app_label = QLabel("Idle")
+        self.status_vts_label = QLabel("Disconnected")
+        self.status_asr_label = QLabel("Idle")
+        status_layout.addRow("Application:", self.status_app_label)
+        status_layout.addRow("VTube Studio:", self.status_vts_label)
+        status_layout.addRow("ASR:", self.status_asr_label)
+        main_layout.addWidget(status_group)
 
-    def _load_translations(self):
-        # Construct the path to the translations file
-        config_path = os.path.join(os.path.dirname(__file__), '..', 'config', 'translations.yaml')
-        return ConfigLoader.load_yaml(config_path)
-
-    def _init_ui_elements(self):
-        # Top layout for selectors
-        top_layout = QHBoxLayout()
-
-        # Language Selector
-        self.language_label = QLabel("Language:")
-        self.language_selector = QComboBox()
-        if self.translations:
-            self.language_selector.addItems(self.translations.keys())
-        top_layout.addWidget(self.language_label)
-        top_layout.addWidget(self.language_selector)
-        top_layout.addStretch()
-
-        # Mode Selector
-        self.mode_label = QLabel()
-        self.mode_selector = QComboBox()
-        self.mode_selector.addItems(["fast", "accurate"])
-        top_layout.addWidget(self.mode_label)
-        top_layout.addWidget(self.mode_selector)
-        
-        self.main_layout.addLayout(top_layout)
-
-        # Status Panel
-        status_layout = QHBoxLayout()
-        self.vts_status_label = QLabel()
-        self.asr_status_label = QLabel()
-        self.app_status_label = QLabel()
-        status_layout.addWidget(self.vts_status_label)
-        status_layout.addWidget(self.asr_status_label)
-        status_layout.addWidget(self.app_status_label)
-        self.main_layout.addLayout(status_layout)
-
-        # Controls
-        controls_layout = QHBoxLayout()
+        # --- Controls ---
+        controls_group = QGroupBox()
+        controls_layout = QFormLayout(controls_group)
         self.start_button = QPushButton()
         self.stop_button = QPushButton()
         self.stop_button.setEnabled(False)
-        controls_layout.addWidget(self.start_button)
-        controls_layout.addWidget(self.stop_button)
-        controls_layout.addStretch()
-        self.main_layout.addLayout(controls_layout)
+        self.language_selector = QComboBox()
+        self.mode_selector = QComboBox()
+        self.mode_selector.addItems(["fast", "accurate"])
 
-        # Transcription Log
-        self.transcription_log = QTextEdit()
-        self.transcription_log.setReadOnly(True)
-        self.main_layout.addWidget(self.transcription_log)
+        # Populate language selector
+        if self.translations:
+            for lang_code, lang_data in self.translations.items():
+                self.language_selector.addItem(lang_data.get("language_name", lang_code), lang_code)
 
-        # Keyword Editor
-        self.keyword_editor = QTableWidget()
-        self.keyword_editor.setColumnCount(3)
-        self.keyword_editor.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.main_layout.addWidget(self.keyword_editor)
+        controls_layout.addRow(self.start_button, self.stop_button)
+        controls_layout.addRow("Language:", self.language_selector)
+        controls_layout.addRow("Recognition Mode:", self.mode_selector)
+        main_layout.addWidget(controls_group)
 
-    def retranslate_ui(self, language: str):
-        # Get the dictionary for the selected language, fallback to 'en'
-        lang_dict = self.translations.get(language, self.translations.get("en", {}))
+        # --- Log Display ---
+        log_group = QGroupBox()
+        log_layout = QVBoxLayout(log_group)
+        self.log_display = QTextEdit()
+        self.log_display.setReadOnly(True)
+        log_layout.addWidget(self.log_display)
+        main_layout.addWidget(log_group)
 
-        def tr(key, default_text=""):
-            return lang_dict.get(key, default_text)
+        # Apply initial translations
+        self.retranslate_ui(self.current_lang_code)
 
-        self.setWindowTitle(tr("window_title", "VTS Voice Controller"))
-        self.set_status(vts=tr("status_disconnected", "Disconnected"), asr="Idle", app="Stopped")
-        self.mode_label.setText(tr("mode_label", "Recognition Mode:"))
-        self.start_button.setText(tr("start_button", "Start Application"))
-        self.stop_button.setText(tr("stop_button", "Stop Application"))
-        self.transcription_log.setPlaceholderText(tr("transcription_placeholder", "Live Transcription Output..."))
-        self.keyword_editor.setHorizontalHeaderLabels([
-            tr("header_expression", "Expression Name"), 
-            tr("header_keywords", "Keywords"), 
-            tr("header_cooldown", "Cooldown (s)")
-        ])
-        self.language_label.setText(tr("language_label", "Language:"))
+    def retranslate_ui(self, lang_code: str):
+        self.current_lang_code = lang_code
+        lang_map = self.translations.get(lang_code, {})
 
-    def append_log(self, text: str):
-        self.transcription_log.append(text)
+        self.setWindowTitle(lang_map.get("window_title", "VTS Voice Controller"))
+        self.findChildren(QGroupBox)[0].setTitle(lang_map.get("status_group_title", "Status"))
+        self.findChildren(QGroupBox)[1].setTitle(lang_map.get("controls_group_title", "Controls"))
+        self.findChildren(QGroupBox)[2].setTitle(lang_map.get("log_group_title", "Log"))
 
-    def set_status(self, vts: str = None, asr: str = None, app: str = None):
-        if vts: self.vts_status_label.setText(f"VTS Status: {vts}")
-        if asr: self.asr_status_label.setText(f"ASR Status: {asr}")
-        if app: self.app_status_label.setText(f"App Status: {app}")
+        self.start_button.setText(lang_map.get("start_button", "Start"))
+        self.stop_button.setText(lang_map.get("stop_button", "Stop"))
 
-    def populate_keyword_editor(self, expressions: dict):
-        self.keyword_editor.setRowCount(len(expressions))
-        row = 0
-        for exp_file, exp_data in expressions.items():
-            self.keyword_editor.setItem(row, 0, QTableWidgetItem(exp_data.get('name', 'N/A')))
-            self.keyword_editor.setItem(row, 1, QTableWidgetItem(", ".join(exp_data.get('keywords', []))))
-            self.keyword_editor.setItem(row, 2, QTableWidgetItem(str(exp_data.get('cooldown_s', 'N/A'))))
-            row += 1
+    def set_status(self, app: str = None, vts: str = None, asr: str = None):
+        if app is not None:
+            self.status_app_label.setText(app)
+        if vts is not None:
+            self.status_vts_label.setText(vts)
+        if asr is not None:
+            self.status_asr_label.setText(asr)
+
+    def set_controls_enabled(self, enabled: bool):
+        """Enable or disable interactive controls."""
+        self.start_button.setEnabled(enabled)
+        self.stop_button.setEnabled(not enabled)
+        self.language_selector.setEnabled(enabled)
+        self.mode_selector.setEnabled(enabled)
+
+    def append_log(self, message: str):
+        self.log_display.append(message)
+        self.log_display.verticalScrollBar().setValue(self.log_display.verticalScrollBar().maximum())

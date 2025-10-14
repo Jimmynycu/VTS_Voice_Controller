@@ -1,3 +1,8 @@
-
-logs/
+/logs
+/vts_token.txt
+/dist
+/build
+VTS_Voice_Controller.spec
+*.log
+/models
 __pycache__/
