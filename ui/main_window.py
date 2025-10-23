@@ -42,7 +42,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setEnabled(False)
         self.language_selector = QComboBox()
         self.mode_selector = QComboBox()
-        self.mode_selector.addItems(["fast", "accurate"])
+        self.mode_selector.addItems(["fast", "accurate", "emotion"])
 
         # Populate language selector
         if self.translations:

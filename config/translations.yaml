@@ -11,6 +11,7 @@ en:
   header_expression: "Expression Name"
   header_keywords: "Keywords"
   header_cooldown: "Cooldown (s)"
+  mode_emotion: "Emotion"
 
 ja:
   window_title: "VTS音声コントローラー"
@@ -25,6 +26,7 @@ ja:
   header_expression: "表情名"
   header_keywords: "キーワード"
   header_cooldown: "クールダウン (秒)"
+  mode_emotion: "感情"
 
 zh_hant:
   window_title: "VTS 語音控制器"
@@ -39,3 +41,4 @@ zh_hant:
   header_expression: "表情名稱"
   header_keywords: "關鍵字"
   header_cooldown: "冷卻時間 (秒)"
+  mode_emotion: "情緒"

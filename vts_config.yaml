@@ -4,6 +4,19 @@ expressions:
     keywords:
     - NEW_KEYWORD_test_expression
     name: test_expression
+emotions:
+  happy:
+    expression_file: "happy.exp3.json"
+    cooldown_s: 10
+  angry:
+    expression_file: "angry.exp3.json"
+    cooldown_s: 10
+  sad:
+    expression_file: "sad.exp3.json"
+    cooldown_s: 10
+  surprised:
+    expression_file: "surprised.exp3.json"
+    cooldown_s: 10
 vts_settings:
   host: 127.0.0.1
   port: 8001

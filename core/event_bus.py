@@ -1,6 +1,7 @@
 import asyncio
+from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from typing import Any, Dict, List
 from loguru import logger
 
 @dataclass
@@ -24,21 +25,24 @@ class EventBus:
     """
     def __init__(self) -> None:
         """Initializes the EventBus."""
-        self._queues: Dict[str, asyncio.Queue] = {}
+        self._subscribers: Dict[str, List[asyncio.Queue]] = defaultdict(list)
+        self._lock = asyncio.Lock()
 
-    def get_queue(self, event_type: str) -> asyncio.Queue:
+    async def subscribe(self, event_type: str) -> asyncio.Queue:
         """
-        Gets the queue for a specific event type, creating it if it doesn't exist.
+        Subscribes to an event type and returns a new queue for it.
 
         Args:
-            event_type: The type of the event.
+            event_type: The type of the event to subscribe to.
 
         Returns:
-            The asyncio.Queue for the given event type.
+            A new asyncio.Queue for the given event type.
         """
-        if event_type not in self._queues:
-            self._queues[event_type] = asyncio.Queue()
-        return self._queues[event_type]
+        async with self._lock:
+            queue = asyncio.Queue()
+            self._subscribers[event_type].append(queue)
+            logger.debug(f"New subscription to '{event_type}'. Total subscribers: {len(self._subscribers[event_type])}")
+            return queue
 
     async def publish(self, event_type: str, payload: Any) -> None:
         """
@@ -48,19 +52,10 @@ class EventBus:
             event_type: The type of the event to publish.
             payload: The data to send with the event.
         """
-        logger.debug(f"Publishing event '{event_type}' with payload: {payload}")
         event = Event(event_type=event_type, payload=payload)
-        if event_type in self._queues:
-            await self._queues[event_type].put(event)
-
-    async def subscribe(self, event_type: str) -> asyncio.Queue:
-        """
-        Subscribes to an event type and returns the queue for it.
-
-        Args:
-            event_type: The type of the event to subscribe to.
-
-        Returns:
-            The asyncio.Queue for the given event type.
-        """
-        return self.get_queue(event_type)
+        logger.debug(f"Publishing event '{event_type}' with payload: {payload}")
+        async with self._lock:
+            queues = self._subscribers.get(event_type, [])
+            logger.debug(f"Found {len(queues)} subscribers for '{event_type}'")
+            for queue in queues:
+                await queue.put(event)
