@@ -105,6 +105,23 @@ class VTSWebSocketAgent(VTSOutputAgent):
             logger.error(f"Failed to get hotkey list: {e}")
             raise
 
+    async def get_blendshape_values(self) -> Dict[str, float]:
+        """Gets the current blendshape values from VTube Studio."""
+        request = self.vts.vts_request.requestInputParameterList()
+        try:
+            async with self.request_lock:
+                response = await self.vts.request(request)
+
+            if response and 'data' in response and 'defaultParameters' in response['data']:
+                blendshapes = {param['name']: param['value'] for param in response['data']['defaultParameters']}
+                return blendshapes
+            else:
+                logger.warning("Could not retrieve blendshape values.")
+                return {}
+        except Exception as e:
+            logger.error(f"Failed to get blendshape values: {e}")
+            return {}
+
     async def synchronize_expressions(self, config_manager: ConfigManager) -> Dict[str, Any]:
         """
         Synchronizes expressions from the configuration file with VTube Studio.
@@ -141,6 +158,41 @@ class VTSWebSocketAgent(VTSOutputAgent):
 
         except Exception as e:
             logger.error(f"Failed to synchronize expressions: {e}")
+            return {}
+
+    async def synchronize_emotions(self, config_manager: ConfigManager) -> Dict[str, Any]:
+        """
+        Builds a map of emotions to hotkeys from the configuration file.
+
+        Args:
+            config_manager: The application's configuration manager.
+
+        Returns:
+            A dictionary mapping emotions to VTS hotkey data.
+        """
+        logger.info("Building emotion map...")
+        try:
+            hotkey_response = await self.get_hotkey_list()
+            if not hotkey_response or 'data' not in hotkey_response:
+                logger.warning("Malformed hotkey data from VTS.")
+                return {}
+
+            vts_expressions = {h['file']: h['hotkeyID'] for h in hotkey_response['data'].get('availableHotkeys', []) if h.get('type') == 'ToggleExpression'}
+            yaml_emotions = config_manager.vts_config.get('emotions', {})
+
+            emotion_map = {}
+            for emotion, data in yaml_emotions.items():
+                expression_file = data.get('expression_file')
+                if expression_file in vts_expressions:
+                    emotion_map[emotion] = {
+                        "hotkeyID": vts_expressions[expression_file],
+                        "cooldown_s": data.get('cooldown_s', 10)
+                    }
+
+            logger.info(f"Emotion map created with {len(emotion_map)} emotions.")
+            return emotion_map
+        except Exception as e:
+            logger.error(f"Failed to build emotion map: {e}")
             return {}
 
     def _merge_expressions(self, vts_exps: list, yaml_exps: dict) -> tuple[dict, bool]:

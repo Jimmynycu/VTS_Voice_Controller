@@ -6,6 +6,7 @@ from core.event_bus import EventBus
 from core.config_loader import ConfigManager
 from agents.vts_output_agent import VTSWebSocketAgent
 from core.intent_resolver import KeywordIntentResolver
+from core.emotion_intent_resolver import EmotionIntentResolver
 from core.interfaces import InputProcessor
 from inputs.input_processor_factory import InputProcessorFactory
 from core.constants import (
@@ -31,6 +32,7 @@ class ApplicationCore:
         self.event_bus: EventBus = event_bus
         self.vts_agent: Optional[VTSWebSocketAgent] = None
         self.intent_resolver: Optional[KeywordIntentResolver] = None
+        self.emotion_resolver: Optional[EmotionIntentResolver] = None
         self.input_processor: Optional[InputProcessor] = None
         self.running_tasks: List[asyncio.Task] = []
 
@@ -60,16 +62,22 @@ class ApplicationCore:
             await self.vts_agent.authenticate()
 
             # 2. Synchronize expressions and create Intent Resolver
-            expression_map = await self.vts_agent.synchronize_expressions(self.config_manager)
-            self.intent_resolver = KeywordIntentResolver(self.event_bus, expression_map)
+            if self.recognition_mode.lower() == "emotion":
+                emotion_map = await self.vts_agent.synchronize_emotions(self.config_manager)
+                self.emotion_resolver = EmotionIntentResolver(self.event_bus, emotion_map)
+            else:
+                expression_map = await self.vts_agent.synchronize_expressions(self.config_manager)
+                self.intent_resolver = KeywordIntentResolver(self.event_bus, expression_map)
 
             # 3. Initialize Input Processor using the factory
+            processor_type = "emotion" if self.recognition_mode.lower() == "emotion" else "asr"
             self.input_processor = InputProcessorFactory.create(
-                "asr",
+                processor_type,
                 event_bus=self.event_bus,
                 config_manager=self.config_manager,
                 language=self.current_language,
-                recognition_mode=self.recognition_mode
+                recognition_mode=self.recognition_mode,
+                vts_agent=self.vts_agent
             )
 
             # 4. Announce that ASR is ready
@@ -77,13 +85,15 @@ class ApplicationCore:
             logger.info("All services started successfully.")
 
             # 5. Run all components concurrently
-            if self.vts_agent and self.intent_resolver and self.input_processor:
-                self.running_tasks = [
-                    asyncio.create_task(self.vts_agent.run()),
-                    asyncio.create_task(self.intent_resolver.run()),
-                    asyncio.create_task(self.input_processor.process_input()),
-                ]
-            else:
+            tasks = [self.vts_agent.run(), self.input_processor.process_input()]
+            if self.intent_resolver:
+                tasks.append(self.intent_resolver.run())
+            if self.emotion_resolver:
+                tasks.append(self.emotion_resolver.run())
+
+            self.running_tasks = [asyncio.create_task(task) for task in tasks]
+
+            if not all(self.running_tasks):
                 raise Exception("One or more core components failed to initialize.")
 
         except Exception as e:
@@ -114,6 +124,7 @@ class ApplicationCore:
         
         self.input_processor = None
         self.intent_resolver = None
+        self.emotion_resolver = None
         self.vts_agent = None
         logger.info("Cleanup complete.")
 

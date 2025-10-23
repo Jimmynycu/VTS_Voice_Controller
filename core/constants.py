@@ -7,6 +7,9 @@ TOPIC_VTS_STATUS_UPDATE = "vts_status_update"
 TOPIC_ASR_STATUS_UPDATE = "asr_status_update"
 TOPIC_ASR_READY = "asr_ready"
 
+# - Emotion Detection Events
+TOPIC_EMOTION_DETECTED = "emotion_detected"
+
 # --- UI Events ---
 UI_START_CLICKED = "ui_start_clicked"
 UI_STOP_CLICKED = "ui_stop_clicked"

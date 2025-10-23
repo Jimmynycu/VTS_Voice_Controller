@@ -5,6 +5,7 @@ import os
 from core.event_bus import EventBus
 from core.interfaces import InputProcessor
 from inputs.asr_processor import ASRProcessor
+from inputs.vts_landmark_processor import VTSLandmarkProcessor
 from inputs.utils.utils import ensure_model_downloaded_and_extracted
 
 if TYPE_CHECKING:
@@ -63,8 +64,13 @@ class InputProcessorFactory:
                 provider=kwargs.get("provider", "cpu"),
                 recognition_mode=recognition_mode,
             )
-        # Future input processors can be added here
-        # elif processor_type.lower() == "gesture":
-        #     return GestureProcessor(...)
+        elif processor_type.lower() == "emotion":
+            vts_agent = kwargs.get("vts_agent")
+            if not vts_agent:
+                raise ValueError("VTSWebSocketAgent instance is required for emotion processor.")
+            return VTSLandmarkProcessor(
+                event_bus=event_bus,
+                vts_agent=vts_agent
+            )
 
         raise ValueError(f"Unknown input processor type: {processor_type}")

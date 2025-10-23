@@ -7,6 +7,7 @@ from core.constants import (
     TOPIC_TRANSCRIPTION_RECEIVED,
     TOPIC_HOTKEY_TRIGGERED,
     TOPIC_VTS_STATUS_UPDATE,
+    TOPIC_EMOTION_DETECTED,
     TOPIC_ASR_STATUS_UPDATE,
     TOPIC_ASR_READY,
     UI_START_CLICKED,
@@ -38,6 +39,7 @@ class AppUI:
     def _subscribe_to_events(self):
         """Subscribes to events from the application core."""
         asyncio.create_task(self._listen_for_events(TOPIC_TRANSCRIPTION_RECEIVED, self._handle_transcription_event))
+        asyncio.create_task(self._listen_for_events(TOPIC_EMOTION_DETECTED, self._handle_emotion_event))
         asyncio.create_task(self._listen_for_events(TOPIC_HOTKEY_TRIGGERED, self._handle_hotkey_event))
         asyncio.create_task(self._listen_for_events(TOPIC_VTS_STATUS_UPDATE, self._handle_vts_status_event))
         asyncio.create_task(self._listen_for_events(TOPIC_ASR_STATUS_UPDATE, self._handle_asr_status_event))
@@ -74,6 +76,9 @@ class AppUI:
 
     async def _handle_transcription_event(self, event: Event):
         self.main_window.append_log(f"Heard: {event.payload}")
+
+    async def _handle_emotion_event(self, event: Event):
+        self.main_window.append_log(f"Detected Emotion: {event.payload}")
 
     async def _handle_hotkey_event(self, event: Event):
         self.main_window.append_log(f">>> Triggered: {event.payload}")
